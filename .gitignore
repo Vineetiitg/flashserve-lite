@@ -22,6 +22,8 @@ wheels/
 *.egg-info/
 .installed.cfg
 *.egg
+COMMITS.md
+report
 
 # Virtual environments
 .venv
