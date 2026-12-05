@@ -49,47 +49,7 @@ FlashServe-Lite is a **from-scratch LLM inference engine** in PyTorch and FastAP
 
 ## 🔧 Architecture
 
-```
-                    ┌──────────────────────────────────────────┐
-                    │              FastAPI Server              │
-                    │  POST /v1/completions (SSE Streaming)    │
-                    │  POST /api/speculative                   │
-                    │  GET  /api/quantization/benchmark        │
-                    │  GET  /v1/health  /v1/stats  /metrics    │
-                    └─────────────────┬────────────────────────┘
-                                      │
-                    ┌─────────────────▼────────────────────────┐
-                    │     Continuous Batching Scheduler        │
-                    │                                          │
-                    │  ┌──────────┐    ┌───────────────────┐   │
-                    │  │ Waiting  │───▶│  Running Batch    │   │
-                    │  │  Queue   │    │ (iteration-level) │   │
-                    │  └──────────┘    └────────┬──────────┘   │
-                    └──────────────────────────┬───────────────┘
-                                               │
-                    ┌──────────────────────────▼───────────────┐
-                    │          Inference Engine                │
-                    │                                          │
-                    │  ┌──────────┐    ┌───────────────────┐   │
-                    │  │ Prefill  │    │  Batched Decode   │   │
-                    │  │ (prompt) │    │ (DynamicCache)    │   │
-                    │  └──────────┘    └───────────────────┘   │
-                    │                                          │
-                    │  ┌──────────────────────────────────┐    │
-                    │  │  Quantization: FP16 / INT8 / INT4│    │
-                    │  └──────────────────────────────────┘    │
-                    └──────────────────────────┬───────────────┘
-                                               │
-                    ┌──────────────────────────▼───────────────┐
-                    │           Paged KV Cache                 │
-                    │                                          │
-                    │  ┌─────┬─────┬─────┬─────┬─────┐         │
-                    │  │ B0  │ B1  │ B2  │ ... │ Bn  │ Pool    │
-                    │  └──┬──┴──┬──┴─────┴─────┴─────┘         │
-                    │     │     │                              │
-                    │  Seq 0   Seq 1  (block tables)           │
-                    └──────────────────────────────────────────┘
-```
+![FlashServe-Lite System Architecture](plots/diagram_architecture.png)
 
 ### Core Components
 
@@ -355,6 +315,7 @@ flashserve-lite/
 │   ├── quantization_results.json
 │   ├── quantization_results_1.5b.json
 │   ├── speculative_results.json
+│   ├── diagram_architecture.png
 │   ├── diagram_fast_serving.png
 │   ├── diagram_paged_kv.png
 │   ├── diagram_speculative_decoding.png
