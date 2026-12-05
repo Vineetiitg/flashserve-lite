@@ -5,6 +5,8 @@ Compares inference throughput and GPU memory across FP16, INT8, and INT4 modes
 for the same model and prompt workload.
 """
 
+import argparse
+import gc
 import json
 import time
 import sys
@@ -12,10 +14,9 @@ import os
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
+from flashserve.quantization import QuantizationMode, QuantizationConfig, get_quantization_kwargs
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
-
-from flashserve.quantization import QuantizationMode, QuantizationConfig, get_quantization_kwargs
 from benchmarks.workload import PROMPTS
 
 
@@ -23,6 +24,7 @@ def run_quantization_benchmark(
     model_name: str = "Qwen/Qwen2.5-0.5B-Instruct",
     max_new_tokens: int = 64,
     modes: list[str] = None,
+    local_files_only: bool = False,
 ) -> dict:
     """
     Benchmark model loading time, inference speed, and memory for each quantization mode.
@@ -45,6 +47,8 @@ def run_quantization_benchmark(
             quant_config = QuantizationConfig(mode=mode)
             load_kwargs = get_quantization_kwargs(quant_config)
             load_kwargs["trust_remote_code"] = True
+            if local_files_only:
+                load_kwargs["local_files_only"] = True
 
             # Clear GPU memory from previous run
             if torch.cuda.is_available():
@@ -53,7 +57,11 @@ def run_quantization_benchmark(
 
             # Measure model loading time
             t_load_start = time.time()
-            tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
+            tokenizer = AutoTokenizer.from_pretrained(
+                model_name,
+                trust_remote_code=True,
+                local_files_only=local_files_only,
+            )
             model = AutoModelForCausalLM.from_pretrained(model_name, **load_kwargs)
             model.eval()
             load_time = time.time() - t_load_start
@@ -119,6 +127,7 @@ def run_quantization_benchmark(
             # Clean up to free GPU memory for next mode
             del model
             del tokenizer
+            gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
 
@@ -133,16 +142,30 @@ def run_quantization_benchmark(
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="FlashServe-Lite Quantization Benchmark")
+    parser.add_argument("--model", type=str, default="Qwen/Qwen2.5-0.5B-Instruct")
+    parser.add_argument("--max-tokens", type=int, default=64)
+    parser.add_argument("--modes", nargs="+", default=["fp16", "int8", "int4"])
+    parser.add_argument("--output", type=str, default="plots/quantization_results.json")
+    parser.add_argument("--local-files-only", action="store_true")
+    args = parser.parse_args()
+
     print("FlashServe-Lite: Quantization Benchmark")
+    print(f"Model: {args.model}")
     print(f"CUDA available: {torch.cuda.is_available()}")
     if torch.cuda.is_available():
         print(f"GPU: {torch.cuda.get_device_name()}")
 
-    results = run_quantization_benchmark()
+    results = run_quantization_benchmark(
+        model_name=args.model,
+        max_new_tokens=args.max_tokens,
+        modes=args.modes,
+        local_files_only=args.local_files_only,
+    )
 
     # Save results
-    os.makedirs("plots", exist_ok=True)
-    with open("plots/quantization_results.json", "w") as f:
+    os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
+    with open(args.output, "w") as f:
         json.dump(results, f, indent=2)
 
     print(f"\n{'='*60}")

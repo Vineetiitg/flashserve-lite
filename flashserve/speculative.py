@@ -40,6 +40,7 @@ class SpeculativeConfig:
     num_speculative_tokens: int = 4
     draft_device: str = "cuda"
     draft_dtype: str = "float16"
+    local_files_only: bool = False
 
 
 @dataclass
@@ -78,6 +79,8 @@ class SpeculativeMetrics:
     def summary(self) -> dict:
         return {
             "total_generated": self.total_generated_tokens,
+            "total_accepted": self.total_accepted_tokens,
+            "total_drafted": self.total_draft_tokens,
             "acceptance_rate": round(self.acceptance_rate * 100, 1),
             "tokens_per_target_call": round(self.tokens_per_target_call, 2),
             "tokens_per_second": round(self.tokens_per_second, 2),
@@ -116,6 +119,7 @@ class SpeculativeDecoder:
             dtype=self.draft_dtype,
             device_map=self.draft_device,
             trust_remote_code=True,
+            local_files_only=config.local_files_only,
         )
         self.draft_model.eval()
 
@@ -167,9 +171,12 @@ class SpeculativeDecoder:
             accepted_tokens, bonus_token = self._accept_reject(
                 draft_tokens, draft_probs, target_probs, temperature
             )
-            metrics.total_accepted_tokens += len([t for t in accepted_tokens if t in draft_tokens])
+            accepted_draft_count = (
+                len(draft_tokens) if bonus_token is not None else max(0, len(accepted_tokens) - 1)
+            )
+            metrics.total_accepted_tokens += accepted_draft_count
 
-            all_new_tokens = accepted_tokens
+            all_new_tokens = list(accepted_tokens)
             if bonus_token is not None:
                 all_new_tokens.append(bonus_token)
 
@@ -197,7 +204,7 @@ class SpeculativeDecoder:
             token_texts = [self.tokenizer.decode([tid], skip_special_tokens=True) for tid in all_new_tokens]
             yield {
                 "tokens": token_texts,
-                "accepted": len(accepted_tokens),
+                "accepted": accepted_draft_count,
                 "drafted": K,
                 "metrics": metrics.summary(),
             }

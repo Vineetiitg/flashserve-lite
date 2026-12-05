@@ -1,0 +1,29 @@
+{
+  "fp16": {
+    "load_time_sec": 3.48,
+    "tokens_per_sec": 35.05,
+    "total_tokens": 192,
+    "inference_time_sec": 5.48,
+    "model_memory_mb": 942.32,
+    "peak_memory_mb": 952.8,
+    "status": "success"
+  },
+  "int8": {
+    "load_time_sec": 9.22,
+    "tokens_per_sec": 4.77,
+    "total_tokens": 192,
+    "inference_time_sec": 40.28,
+    "model_memory_mb": 610.36,
+    "peak_memory_mb": 625.22,
+    "status": "success"
+  },
+  "int4": {
+    "load_time_sec": 6.06,
+    "tokens_per_sec": 19.26,
+    "total_tokens": 192,
+    "inference_time_sec": 9.97,
+    "model_memory_mb": 444.55,
+    "peak_memory_mb": 452.46,
+    "status": "success"
+  }
+}

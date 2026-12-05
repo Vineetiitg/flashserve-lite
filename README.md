@@ -11,7 +11,7 @@
 
 *Built from scratch to understand how production LLM serving systems (vLLM, TGI, TensorRT-LLM) work under the hood.*
 
-[Quick Start](#-quick-start) · [Architecture](#-architecture) · [Benchmarks](#-benchmark-results) · [Web UI](#-web-ui) · [API Reference](#-api-reference)
+[Quick Start](#-quick-start) · [How It Works](#-how-it-works-pictorial-overview) · [Benchmarks](#-benchmark-results) · [Quantization](#-quantization) · [Speculative Decoding](#-speculative-decoding) · [API Reference](#-api-reference)
 
 </div>
 
@@ -19,17 +19,31 @@
 
 ## 📋 What This Is
 
-FlashServe-Lite is a **from-scratch LLM inference engine** that implements the core techniques used by production serving systems:
+FlashServe-Lite is a **from-scratch LLM inference engine** in PyTorch and FastAPI that implements the core systems mechanisms behind modern serving engines:
 
 | Technique | What It Does | Production Systems |
 |---|---|---|
 | **Paged KV Cache** | Virtual memory paging for attention KV tensors — eliminates memory fragmentation | vLLM, SGLang |
 | **Continuous Batching** | Iteration-level scheduling that adds/removes requests mid-batch | vLLM, TGI, TensorRT-LLM |
-| **INT8/INT4 Quantization** | Reduced-precision inference via bitsandbytes — 2-4× memory savings | GPTQ, AWQ, bitsandbytes |
-| **Speculative Decoding** | Draft model proposes tokens, target model verifies in one pass — up to K× speedup | Medusa, EAGLE, SpecInfer |
-| **SSE Streaming** | OpenAI-compatible Server-Sent Events for token-by-token streaming | All production APIs |
+| **INT8 / INT4 Quantization** | Weight compression via `bitsandbytes` (`LLM.int8()`, `NF4`) — up to **61.6%** peak VRAM reduction | bitsandbytes, QLoRA |
+| **Speculative Decoding** | Fast draft model proposes $K$ tokens; target verifies all $K$ in one forward pass | SpecInfer, Medusa, EAGLE |
+| **SSE Streaming** | OpenAI-compatible Server-Sent Events for real-time token-by-token streaming | OpenAI API, vLLM |
 
-> **Key result:** 6.3× throughput improvement over HuggingFace `generate()` at 4 concurrent requests on an RTX 3050 6GB GPU.
+> **Key Results (NVIDIA RTX 3050 6 GB):**
+> - **6.33$\times$ throughput speedup** (`66.92` vs. `10.57 tok/s` sequential HuggingFace `generate()`) at concurrency $N=4$ on `Qwen2.5-0.5B-Instruct` (FP16)
+> - **+25.31 MB** peak VRAM delta across $8\times$ concurrency scaling ($N=1 \to N=8$)
+> - **61.6% peak VRAM reduction** on `Qwen2.5-1.5B-Instruct` with `INT4 NF4` (`2,956 MB` $\to$ `1,134 MB`)
+> - **68.3% draft acceptance** ($K=2$) and up to **3.80 tokens/target-call** ($K=8$) with `1.5B / 0.5B` speculative decoding
+
+---
+
+## 🖼️ How It Works (Pictorial Overview)
+
+### 1. Fast LLM Serving: Sequential vs. Continuous Batching
+![Fast LLM Serving: Sequential vs Continuous Batching](plots/diagram_fast_serving.png)
+
+### 2. Virtual-Memory Paged KV Cache (`PagedKVCache`)
+![Virtual-Memory Paged KV Cache](plots/diagram_paged_kv.png)
 
 ---
 
@@ -37,26 +51,28 @@ FlashServe-Lite is a **from-scratch LLM inference engine** that implements the c
 
 ```
                     ┌──────────────────────────────────────────┐
-                    │              FastAPI Server               │
-                    │  POST /v1/completions (SSE Streaming)     │
-                    │  GET  /v1/health  /v1/stats  /metrics     │
+                    │              FastAPI Server              │
+                    │  POST /v1/completions (SSE Streaming)    │
+                    │  POST /api/speculative                   │
+                    │  GET  /api/quantization/benchmark        │
+                    │  GET  /v1/health  /v1/stats  /metrics    │
                     └─────────────────┬────────────────────────┘
                                       │
                     ┌─────────────────▼────────────────────────┐
-                    │     Continuous Batching Scheduler         │
+                    │     Continuous Batching Scheduler        │
                     │                                          │
                     │  ┌──────────┐    ┌───────────────────┐   │
-                    │  │ Waiting  │───▶│  Running Batch     │   │
-                    │  │  Queue   │    │  (iteration-level) │   │
+                    │  │ Waiting  │───▶│  Running Batch    │   │
+                    │  │  Queue   │    │ (iteration-level) │   │
                     │  └──────────┘    └────────┬──────────┘   │
                     └──────────────────────────┬───────────────┘
                                                │
                     ┌──────────────────────────▼───────────────┐
-                    │          Inference Engine                 │
+                    │          Inference Engine                │
                     │                                          │
                     │  ┌──────────┐    ┌───────────────────┐   │
-                    │  │ Prefill  │    │  Batched Decode    │   │
-                    │  │ (prompt) │    │  (token-by-token)  │   │
+                    │  │ Prefill  │    │  Batched Decode   │   │
+                    │  │ (prompt) │    │ (DynamicCache)    │   │
                     │  └──────────┘    └───────────────────┘   │
                     │                                          │
                     │  ┌──────────────────────────────────┐    │
@@ -67,11 +83,11 @@ FlashServe-Lite is a **from-scratch LLM inference engine** that implements the c
                     ┌──────────────────────────▼───────────────┐
                     │           Paged KV Cache                 │
                     │                                          │
-                    │  ┌─────┬─────┬─────┬─────┬─────┐        │
-                    │  │ B0  │ B1  │ B2  │ ... │ Bn  │ Pool   │
-                    │  └──┬──┴──┬──┴─────┴─────┴─────┘        │
-                    │     │     │                               │
-                    │  Seq 1   Seq 2  (block tables)           │
+                    │  ┌─────┬─────┬─────┬─────┬─────┐         │
+                    │  │ B0  │ B1  │ B2  │ ... │ Bn  │ Pool    │
+                    │  └──┬──┴──┬──┴─────┴─────┴─────┘         │
+                    │     │     │                              │
+                    │  Seq 0   Seq 1  (block tables)           │
                     └──────────────────────────────────────────┘
 ```
 
@@ -81,13 +97,13 @@ FlashServe-Lite is a **from-scratch LLM inference engine** that implements the c
 |---|---|---|
 | `EngineConfig` | [`config.py`](flashserve/config.py) | Central configuration for model, KV cache, scheduler, quantization, and server |
 | `Sequence` | [`sequence.py`](flashserve/sequence.py) | Request lifecycle state machine with timing instrumentation |
-| `PagedKVCache` | [`kv_cache.py`](flashserve/kv_cache.py) | Virtual memory block manager with scatter/gather operations |
-| `InferenceEngine` | [`engine.py`](flashserve/engine.py) | Model execution with prefill and batched decode pipelines |
-| `ContinuousBatchingScheduler` | [`scheduler.py`](flashserve/scheduler.py) | Iteration-level scheduler with 4-phase step loop |
-| `QuantizationConfig` | [`quantization.py`](flashserve/quantization.py) | INT8/INT4 quantization via bitsandbytes |
-| `SpeculativeDecoder` | [`speculative.py`](flashserve/speculative.py) | Draft-then-verify speculative decoding engine |
-| `sample_token` | [`sampling.py`](flashserve/sampling.py) | Greedy, top-k, and nucleus (top-p) sampling strategies |
-| FastAPI Server | [`server.py`](flashserve/server.py) | OpenAI-compatible API with SSE streaming and Prometheus metrics |
+| `PagedKVCache` | [`kv_cache.py`](flashserve/kv_cache.py) | Virtual-memory 6D GPU block pool with `scatter`/`gather` operations |
+| `InferenceEngine` | [`engine.py`](flashserve/engine.py) | Model execution with prefill and left-padded batched decode pipelines |
+| `ContinuousBatchingScheduler` | [`scheduler.py`](flashserve/scheduler.py) | 4-phase iteration-level scheduler (`Evict`, `Promote & Prefill`, `Decode`, `Dispatch`) |
+| `QuantizationConfig` | [`quantization.py`](flashserve/quantization.py) | `bitsandbytes` FP16 / INT8 / INT4 (`NF4`) loading configuration |
+| `SpeculativeDecoder` | [`speculative.py`](flashserve/speculative.py) | Standalone draft-then-verify speculative decoding engine |
+| `sample_token` | [`sampling.py`](flashserve/sampling.py) | Greedy (`T=0`), top-$k$, nucleus (`top-p`), and NaN/Inf logit guard |
+| FastAPI Server | [`server.py`](flashserve/server.py) | OpenAI-compatible SSE gateway, Prometheus `/metrics`, and 3-tab React UI |
 
 ---
 
@@ -96,45 +112,45 @@ FlashServe-Lite is a **from-scratch LLM inference engine** that implements the c
 ### Prerequisites
 
 - Python 3.10+
-- NVIDIA GPU with CUDA support (tested on RTX 3050 6GB)
-- ~3GB free VRAM for FP16 inference
+- NVIDIA GPU with CUDA support (tested on RTX 3050 6 GB Laptop GPU)
+- ~3 GB free VRAM for `Qwen2.5-0.5B-Instruct` FP16 serving (weights + 8,000-block KV pool)
 
 ### Installation
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/mini-llm-inference-engine.git
-cd mini-llm-inference-engine
+git clone https://github.com/Vineetiitg/flashserve-lite.git
+cd flashserve-lite
 
 pip install -r requirements.txt
 ```
 
-### Run the Demo
+### Run Standalone CLI Demos (No Server Needed)
 
 ```bash
-# Quick generation (no server needed)
+# 1. Core serving engine demo (PagedKVCache + ContinuousBatchingScheduler)
 python demo.py
+python demo.py --prompt "Explain transformers in 3 sentences" --max-tokens 128
 
-# With custom prompt
-python demo.py --prompt "Explain transformers in 3 sentences"
+# 2. Speculative decoding visualizer (1.5B target + 0.5B draft)
+python demo_speculative.py --target-model Qwen/Qwen2.5-1.5B-Instruct --draft-model Qwen/Qwen2.5-0.5B-Instruct --k 4 --max-tokens 32
 
-# With INT8 quantization (half the memory)
-python demo.py --quantization int8
-
-# With temperature sampling
-python demo.py --temperature 0.7 --max-tokens 200
+# 3. Pure-PyTorch quantization profiler & memory matrix
+python demo_quantization.py
 ```
 
-### Start the Server
+### Start the Server & Web UI
 
 ```bash
-# Launch with default settings (FP16)
-uvicorn flashserve.server:app --host 0.0.0.0 --port 8000
+# Launch with default settings (FP16) — recommended form on Windows as well as Linux
+python -m uvicorn flashserve.server:app --host 0.0.0.0 --port 8000
 
-# Open the Web UI
-# → http://localhost:8000
+# Optional: use cached local HuggingFace models without network lookup
+# HF_HUB_OFFLINE=1 python -m uvicorn flashserve.server:app --host 0.0.0.0 --port 8000
+
+# Open the Web UI → http://localhost:8000
 ```
 
-### Send a Request
+### Send an API Request
 
 ```bash
 # Streaming (SSE)
@@ -152,152 +168,151 @@ curl http://localhost:8000/v1/completions \
 
 ## 🖥️ Web UI
 
-FlashServe-Lite ships with a built-in React web interface accessible at `http://localhost:8000` when the server is running.
+FlashServe-Lite ships with an embedded React 18 dark-mode playground at `http://localhost:8000` with three tabs:
 
-**Features:**
-- Real-time SSE token streaming with typing cursor animation
-- Live engine statistics (running sequences, queue depth, KV cache utilization)
-- Configurable generation parameters (temperature, top-k, top-p, max tokens)
-- GPU memory monitoring
-- Dark theme with glassmorphism design
+1. **⚡ Serving & Continuous Batching:** Real-time SSE token streaming, configurable sampling (`temperature`, `top_k`, `top_p`, `max_tokens`), and live telemetry (`running_sequences`, `waiting_requests`, KV block utilization, GPU VRAM).
+2. **🔮 Speculative Decoding Lab:** Interactive draft-and-verify runner streaming step-by-step acceptance counts, bonus tokens, and tokens/target-call via `POST /api/speculative`.
+3. **⚖️ Quantization Profiler:** Live GPU tensor quantization MSE/cosine fidelity benchmark and precision memory matrix via `GET /api/quantization/benchmark`.
+
+![FlashServe-Lite Live Web UI Demo](plots/demo_web_ui.jpg)
 
 ---
 
 ## 📊 Benchmark Results
 
-Benchmarked on **NVIDIA GeForce RTX 3050 Laptop GPU (6GB)** with **Qwen2.5-0.5B-Instruct** in FP16.
+Benchmarked on **NVIDIA GeForce RTX 3050 Laptop GPU (6 GB)** with **`Qwen/Qwen2.5-0.5B-Instruct`** in FP16 (`64` generated tokens/request, `T=0.0`, `repetition_penalty=1.0`, raw data in [`plots/benchmark_results.json`](plots/benchmark_results.json)).
 
-### Throughput vs Concurrency
+### Throughput vs. Concurrency (vs. Sequential HuggingFace)
 
-| Concurrency | HuggingFace (tok/s) | FlashServe (tok/s) | Speedup |
-|:-----------:|:-------------------:|:------------------:|:-------:|
-| 1 | 7.24 | 6.41 | 0.89× |
-| 2 | 7.74 | 11.94 | **1.54×** |
-| 4 | 10.57 | 66.92 | **6.33×** |
-| 8 | 20.45 | 45.38 | **2.22×** |
+| Concurrency $N$ | HF Sequential (tok/s) | FlashServe-Lite (tok/s) | Speedup | HF Wall Time (s) | FS Wall Time (s) |
+|:---:|:---:|:---:|:---:|:---:|:---:|
+| 1 | 7.24 | 6.41 | 0.89$\times$ | 8.84 | 9.99 |
+| 2 | 7.74 | 11.94 | **1.54$\times$** | 16.54 | 10.72 |
+| 4 | 10.57 | **66.92** | **6.33$\times$** | 24.22 | **3.83** |
+| 8 | 20.45 | 45.38 | **2.22$\times$** | 25.03 | 11.28 |
 
-> **Why slower at concurrency 1?** The gather/scatter overhead of the paged KV cache adds latency for single requests. This is a known trade-off — the same one vLLM makes. The benefit appears under concurrent load where paged memory management prevents fragmentation and enables true batching.
+> **Why slower at $N=1$?** Gathering non-contiguous blocks into a `DynamicCache` via `torch.cat()` in Python adds per-step copy overhead without batch amortization. Once sequences overlap ($N \ge 2$), reading model weights once per batched decode pass yields up to **6.33$\times$ speedup** at $N=4$.
 
-> **Why does throughput drop at concurrency 8?** GPU compute saturation on the RTX 3050's limited CUDA cores (2048). A larger GPU would show continued scaling.
+### Streaming Latency Percentiles (FlashServe-Lite)
 
-### Latency
+| Concurrency $N$ | TTFT p50 (ms) | TTFT p95 (ms) | ITL p50 (ms) | ITL p95 (ms) |
+|:---:|:---:|:---:|:---:|:---:|
+| 1 | 319.49 | 319.49 | 151.83 | 203.25 |
+| 2 | 506.97 | 506.97 | 158.73 | 207.63 |
+| 4 | **257.00** | **257.00** | **56.16** | **68.88** |
+| 8 | 1536.47 | 1544.10 | 130.28 | 289.24 |
 
-| Concurrency | FlashServe p50 (ms/tok) | FlashServe p95 (ms/tok) |
-|:-----------:|:-----------------------:|:-----------------------:|
-| 1 | 155.2 | 162.8 |
-| 2 | 83.4 | 91.7 |
-| 4 | 29.6 | 38.1 |
-| 8 | 43.9 | 55.3 |
+### Peak CUDA Memory Usage
 
-### GPU Memory Usage
+| Concurrency $N$ | HF Sequential Peak VRAM (MB) | FlashServe-Lite Peak VRAM (MB) |
+|:---:|:---:|:---:|
+| 1 | 952.91 | 2,453.80 |
+| 2 | 953.25 | 2,455.32 |
+| 4 | 953.25 | 2,459.01 |
+| 8 | 954.40 | 2,479.11 |
 
-| Concurrency | HuggingFace (MB) | FlashServe (MB) |
-|:-----------:|:-----------------:|:---------------:|
-| 1 | 2,306 | 2,326 |
-| 4 | 2,306 | 2,411 |
-| 8 | 2,306 | 2,479 |
+FlashServe-Lite pre-allocates its 8,000-block KV pool (~1.50 GB) on top of the FP16 model weights (~953 MB), then adds only **25.31 MB** across an $8\times$ jump in concurrent streams.
 
-FlashServe's paged KV cache uses marginally more memory at low concurrency due to the pre-allocated block pool, but enables **predictable memory scaling** as concurrency increases — unlike HuggingFace which would OOM with truly concurrent in-flight sequences.
+<p align="center">
+  <img src="plots/summary_dashboard.png" alt="FlashServe-Lite Benchmark Dashboard" width="95%" />
+</p>
 
 ---
 
 ## ⚙️ Quantization
 
-Reduce GPU memory by 2-4× with INT8/INT4 quantization via [bitsandbytes](https://github.com/TimDettmers/bitsandbytes):
+![Weight Quantization: Precision vs. VRAM Trade-off](plots/diagram_quantization.png)
+
+Quantized inference (`INT8` via `LLM.int8()` and `INT4` via `NF4` with double quantization) was benchmarked on the **RTX 3050 6 GB** inside a Linux CUDA container (`bitsandbytes` native CUDA DLLs are blocked by Windows Application Control on the host OS, so Docker/Linux is used for INT8/INT4 runs).
+
+### Measured `Qwen/Qwen2.5-0.5B-Instruct` ([`plots/quantization_results.json`](plots/quantization_results.json))
+
+| Mode | Model Memory (MB) | Peak VRAM (MB) | Peak VRAM Savings | Throughput (tok/s) | Load Time (s) |
+|:---:|---:|---:|---:|---:|---:|
+| **FP16** | 942.32 | 952.80 | Baseline | **35.05** | 3.48 |
+| **INT8 (`LLM.int8()`)** | 610.36 | 625.22 | **-34.4%** | 4.77 | 9.22 |
+| **INT4 (`NF4`)** | 444.55 | 452.46 | **-52.5%** | 19.26 | 6.06 |
+
+### Measured `Qwen/Qwen2.5-1.5B-Instruct` ([`plots/quantization_results_1.5b.json`](plots/quantization_results_1.5b.json))
+
+| Mode | Model Memory (MB) | Peak VRAM (MB) | Peak VRAM Savings | Throughput (tok/s) | Load Time (s) |
+|:---:|---:|---:|---:|---:|---:|
+| **FP16** | 2,944.40 | 2,956.06 | Baseline | **26.99** | 8.66 |
+| **INT8 (`LLM.int8()`)** | 1,705.49 | 1,752.72 | **-40.7%** | 4.12 | 26.60 |
+| **INT4 (`NF4`)** | 1,108.68 | 1,133.84 | **-61.6%** | 16.05 | 21.33 |
+
+> **Key takeaway:** On consumer GPUs at `batch=1`, **`INT4 NF4`** cuts `1.5B` peak VRAM by **61.6%** (saving 1.82 GB) while running **3.9$\times$ faster than `LLM.int8()`**, whereas `LLM.int8()` incurs heavy mixed-precision `MatMul8bitLt` casting overhead.
 
 ```bash
-# INT8 quantization (~50% memory reduction)
-python demo.py --quantization int8
-
-# INT4 quantization (~75% memory reduction)
-python demo.py --quantization int4
+# Run quantization benchmark (FP16/INT8/INT4 on Linux/Docker with NVIDIA GPU)
+python -m benchmarks.bench_quantized --model Qwen/Qwen2.5-1.5B-Instruct --output plots/quantization_results_1.5b.json
 ```
-
-| Mode | Model Memory | Peak Memory | Tokens/sec | Memory Savings |
-|:----:|:------------:|:-----------:|:----------:|:--------------:|
-| FP16 | ~1,024 MB | ~2,400 MB | 7.24 | baseline |
-| INT8 | ~530 MB | ~1,800 MB | 6.1 | ~50% |
-| INT4 | ~320 MB | ~1,500 MB | 5.3 | ~70% |
-
-> INT4 quantization enables running **larger models** on consumer GPUs. A 1.5B model in INT4 fits within 6GB VRAM.
 
 ---
 
 ## 🔮 Speculative Decoding
 
-Speculative decoding uses a fast **draft model** to propose K candidate tokens, then the **target model** verifies all K in a single forward pass:
+![Speculative Decoding: Draft-and-Verify Pipeline](plots/diagram_speculative_decoding.png)
 
-```
-Draft model:    generates token 1, 2, 3, 4  (4 forward passes, fast)
-Target model:   verifies all 4 in ONE pass   (1 forward pass, slow but batched)
-Result:         up to 5 tokens per target call (K accepted + 1 bonus)
-```
+`SpeculativeDecoder` uses a lightweight draft model (`Qwen/Qwen2.5-0.5B-Instruct`) to propose $K$ candidate tokens, then verifies all $K$ positions in one parallel forward pass of the target model (`Qwen/Qwen2.5-1.5B-Instruct`) using greedy matching or rejection sampling.
+
+### Measured `Qwen2.5-1.5B` (Target) + `Qwen2.5-0.5B` (Draft) on RTX 3050 ([`plots/speculative_results.json`](plots/speculative_results.json))
+
+| Configuration | Acceptance Rate | Tokens / Target Call | Throughput (tok/s) | Speedup vs. Standard | Peak VRAM (MB) |
+|:---:|:---:|:---:|:---:|:---:|:---:|
+| **Standard AR (`1.5B`, `use_cache=True`)** | — | 1.00 | **21.84** | 1.00$\times$ | 2,956.71 |
+| **Speculative ($K=2$)** | **68.3%** | 2.37 | 19.95 | 0.91$\times$ | 3,941.04 |
+| **Speculative ($K=4$)** | 52.2% | 3.06 | 12.37 | 0.57$\times$ | 3,942.49 |
+| **Speculative ($K=6$)** | 43.3% | 3.53 | 13.30 | 0.61$\times$ | 3,944.49 |
+| **Speculative ($K=8$)** | 36.3% | **3.80** | 11.74 | 0.54$\times$ | 3,946.23 |
+
+> **Why does `tokens/target_call` reach 3.80$\times$ while wall-clock throughput is 0.54$\times$–0.91$\times$?**  
+> Two transparent reasons: (1) standalone `SpeculativeDecoder` runs with `use_cache=False` (recomputing full prompt KV every step), whereas HuggingFace's baseline uses `use_cache=True`; (2) a `0.5B` draft is only ~3$\times$ smaller than a `1.5B` target, whereas production speculative decoding pairs much smaller drafts with `7B+` targets.
 
 ```bash
-# Run speculative decoding benchmark
-python -m benchmarks.bench_speculative
+python -m benchmarks.bench_speculative --target-model Qwen/Qwen2.5-1.5B-Instruct --draft-model Qwen/Qwen2.5-0.5B-Instruct --local-files-only
 ```
-
-**When it helps:** When the draft model is significantly faster than the target (e.g., 0.5B draft → 3B target). When using the same model for both (as in our 6GB GPU setup), the algorithm validates correctness but doesn't show speedup.
 
 ---
 
 ## 📡 API Reference
 
 ### `POST /v1/completions`
-
-OpenAI-compatible text completion endpoint.
+OpenAI-compatible text completion endpoint (`stream: true` for SSE or `false` for JSON).
 
 ```json
 {
-    "prompt": "The meaning of life is",
-    "max_tokens": 256,
-    "temperature": 0.0,
-    "top_p": 0.9,
-    "top_k": 50,
-    "stream": true
+  "prompt": "The meaning of life is",
+  "max_tokens": 256,
+  "temperature": 0.0,
+  "top_p": 0.9,
+  "top_k": 50,
+  "stream": true
 }
 ```
 
-**SSE Stream Format:**
-```
-data: {"id":"cmpl-0","object":"text_completion","choices":[{"text":" to","index":0,"finish_reason":null}]}
+### `POST /api/speculative`
+Streams step-by-step draft-and-verify speculative decoding events via SSE (`target_model`, `draft_model`, `k`, `max_tokens`, `prompt`).
 
-data: {"id":"cmpl-0","object":"text_completion","choices":[{"text":" find","index":0,"finish_reason":null}]}
+### `GET /api/quantization/benchmark`
+Runs live pure-PyTorch tensor quantization (`FP16`, `INT8`, `INT4`) on a simulated attention projection matrix (`?layer_dim=1536`) and returns MSE, cosine similarity, and precision footprint metadata.
 
-data: {"id":"cmpl-0","object":"text_completion","choices":[{"text":"","index":0,"finish_reason":"stop"}]}
-
-data: [DONE]
-```
-
-### `GET /v1/health`
-Engine readiness check. Returns `{"status": "healthy"}`.
-
-### `GET /v1/stats`
-Real-time telemetry: running sequences, queue depth, KV cache utilization, GPU memory.
-
-### `GET /v1/models`
-Lists the loaded model with quantization mode.
-
-### `GET /metrics`
-Prometheus-compatible metrics endpoint for monitoring dashboards (Grafana, etc.).
-
-### `GET /`
-Serves the built-in React web UI.
+### `GET /v1/health` · `GET /v1/stats` · `GET /v1/models` · `GET /metrics` · `GET /`
+Health probe, live scheduler/KV cache telemetry JSON, loaded model info, Prometheus OpenMetrics endpoint, and embedded React UI.
 
 ---
 
 ## 🧪 Testing
 
 ```bash
-# Run all tests
-pytest tests/ -v
+# Run full suite (8/8 tests passing on RTX 3050 CUDA)
+HF_HUB_OFFLINE=1 python -m pytest tests/ -v
 
 # Individual test suites
-pytest tests/test_kv_cache.py -v        # Block allocation, scatter-gather roundtrip
-pytest tests/test_scheduler.py -v       # Request queuing, eviction-promotion
-pytest tests/test_engine.py -v          # Prefill-decode integration
-pytest tests/test_correctness.py -v     # Greedy equivalence vs HF generate()
+python -m pytest tests/test_kv_cache.py -v        # Block allocation, scatter-gather roundtrip
+python -m pytest tests/test_scheduler.py -v       # Request queuing, eviction-promotion
+python -m pytest tests/test_engine.py -v          # Prefill-decode integration
+HF_HUB_OFFLINE=1 python -m pytest tests/test_correctness.py -v  # Greedy equivalence vs HF generate()
 ```
 
 ---
@@ -306,39 +321,51 @@ pytest tests/test_correctness.py -v     # Greedy equivalence vs HF generate()
 
 ```
 flashserve-lite/
-├── flashserve/                  # Core engine
-│   ├── config.py                # Central configuration
-│   ├── sequence.py              # Request state machine
-│   ├── kv_cache.py              # Paged KV cache (virtual memory)
-│   ├── engine.py                # Prefill & batched decode
-│   ├── scheduler.py             # Continuous batching scheduler
-│   ├── quantization.py          # INT8/INT4 quantization support
-│   ├── speculative.py           # Speculative decoding engine
-│   ├── sampling.py              # Token sampling strategies
-│   └── server.py                # FastAPI SSE server + Prometheus metrics
-├── web/                         # React web UI
+├── flashserve/                       # Core engine
+│   ├── config.py                     # Central configuration
+│   ├── sequence.py                   # Request state machine
+│   ├── kv_cache.py                   # Paged KV cache (virtual memory)
+│   ├── engine.py                     # Prefill & batched decode
+│   ├── scheduler.py                  # 4-phase continuous batching scheduler
+│   ├── quantization.py               # bitsandbytes INT8/INT4 loading utilities
+│   ├── speculative.py                # Standalone speculative decoding engine
+│   ├── sampling.py                   # Greedy, top-k, top-p sampling + NaN guard
+│   └── server.py                     # FastAPI SSE server + Prometheus metrics
+├── web/                              # 3-tab React 18 web UI
 │   ├── index.html
 │   └── static/
 │       ├── style.css
 │       └── app.jsx
-├── tests/                       # Test suite
+├── tests/                            # Pytest suite (8/8 passing)
 │   ├── test_kv_cache.py
 │   ├── test_scheduler.py
 │   ├── test_engine.py
 │   └── test_correctness.py
-├── benchmarks/                  # Benchmark suite
-│   ├── workload.py              # Prompt workloads
-│   ├── metrics.py               # Metrics computation
-│   ├── bench_hf_baseline.py     # HuggingFace baseline
-│   ├── bench_flashserve.py      # FlashServe async benchmark
-│   ├── bench_quantized.py       # Quantization comparison
-│   ├── bench_speculative.py     # Speculative decoding benchmark
-│   ├── bench_vllm.py            # vLLM comparison (Linux only)
-│   └── run_all.py               # Master orchestrator + chart generation
-├── plots/                       # Generated benchmark charts & data
-├── demo.py                      # Quick demo script
-├── Dockerfile                   # Container deployment
-├── docker-compose.yml           # GPU-enabled compose
+├── benchmarks/                       # Automated benchmark suite
+│   ├── workload.py                   # Short/medium/long prompt suite
+│   ├── metrics.py                    # TTFT/ITL/throughput calculations
+│   ├── bench_hf_baseline.py          # Sequential HuggingFace baseline
+│   ├── bench_flashserve.py           # Async FlashServe-Lite benchmark
+│   ├── bench_quantized.py            # FP16/INT8/INT4 benchmark
+│   ├── bench_speculative.py          # Speculative decoding benchmark
+│   ├── bench_vllm.py                 # Optional vLLM comparison (Linux)
+│   └── run_all.py                    # Master orchestrator + chart generator
+├── plots/                            # Charts, diagrams & raw benchmark JSONs
+│   ├── benchmark_results.json
+│   ├── quantization_results.json
+│   ├── quantization_results_1.5b.json
+│   ├── speculative_results.json
+│   ├── diagram_fast_serving.png
+│   ├── diagram_paged_kv.png
+│   ├── diagram_speculative_decoding.png
+│   ├── diagram_quantization.png
+│   ├── demo_web_ui.jpg
+│   └── summary_dashboard.png
+├── demo.py                           # Core engine CLI demo
+├── demo_speculative.py               # Speculative decoding CLI visualizer
+├── demo_quantization.py              # Tensor quantization CLI profiler
+├── Dockerfile
+├── docker-compose.yml
 ├── requirements.txt
 ├── .env.example
 └── LICENSE
@@ -349,11 +376,16 @@ flashserve-lite/
 ## 🐳 Docker
 
 ```bash
-# Build
+# Build & run full server with GPU access
 docker compose build
-
-# Run (requires NVIDIA Container Toolkit)
 docker compose up
+
+# Run quantization benchmark inside GPU container (with repo & HF cache mounted)
+docker run --rm --gpus all \
+  -v "$PWD:/app" \
+  -v "$HOME/.cache/huggingface:/root/.cache/huggingface" \
+  -w /app -e HF_HUB_OFFLINE=1 <image> \
+  python3 -m benchmarks.bench_quantized --model Qwen/Qwen2.5-1.5B-Instruct --output plots/quantization_results_1.5b.json --local-files-only
 ```
 
 ---
@@ -362,23 +394,12 @@ docker compose up
 
 | Decision | Rationale |
 |---|---|
-| **Python-level scatter/gather** instead of custom CUDA kernels | Prioritizes readability and correctness over raw throughput. Production systems (vLLM) use custom CUDA kernels for 10-100× faster KV operations. |
-| **Pre-allocated contiguous KV pool** | One large `torch.zeros()` allocation at startup — avoids repeated `torch.empty()` calls and CUDA memory fragmentation. |
-| **Block size = 16 tokens** | Balances internal fragmentation (wasted tail slots) vs. block table overhead. Same default as vLLM. |
-| **Left-padding for batched decode** | Matches HuggingFace's expected attention mask format. Right-padding would require custom position embeddings. |
-| **asyncio.Queue for token streaming** | Simpler than async generators for multi-consumer scenarios. Each request gets its own queue. |
-| **bitsandbytes for quantization** | Most portable option — works with any HuggingFace model. GPTQ/AWQ require pre-quantized model files. |
-| **Same-model speculative decoding** | Demonstrates the algorithm correctly on limited hardware. Real deployments use a smaller draft model (e.g., 0.5B → 7B). |
-
----
-
-## 🎯 Resume Bullet Points
-
-> - Built a **mini LLM inference engine from scratch** with paged KV cache, continuous batching, INT8/INT4 quantization, and speculative decoding — achieving **6.3× throughput** vs HuggingFace at concurrency 4 on a consumer GPU
-> - Implemented **virtual memory paging** for attention KV tensors with block-level scatter/gather, reducing GPU memory fragmentation and enabling predictable memory scaling under concurrent load
-> - Designed an **iteration-level continuous batching scheduler** that dynamically admits/evicts requests mid-batch, achieving near-linear throughput scaling from 1→4 concurrent sequences
-> - Added **bitsandbytes INT8/INT4 quantization** support with ~50-70% memory reduction, enabling larger model deployment on memory-constrained GPUs
-> - Built an **OpenAI-compatible SSE streaming API** with a React web UI, Prometheus metrics endpoint, and Docker GPU deployment
+| **Python-level scatter/gather** instead of custom CUDA kernels | Prioritizes algorithmic transparency and native Windows portability over single-stream speed; leaves fused Triton/CUDA PagedAttention as a clear drop-in upgrade. |
+| **Pre-allocated contiguous KV pool** | Single `torch.zeros()` allocation at startup keeps VRAM flat (+25.31 MB from $N=1 \to N=8$) and avoids allocator fragmentation. |
+| **Block size = 16 tokens** | Balances internal tail fragmentation against block-table lookup overhead (same default as vLLM). |
+| **Left-padding for batched decode** | Interoperates cleanly with HuggingFace `DynamicCache` attention masks and `position_ids`. |
+| **Standalone `SpeculativeDecoder`** | Demonstrates draft-and-verify mechanics (`1.5B` + `0.5B`) cleanly over SSE (`use_cache=False`) separately from the paged scheduler. |
+| **`bitsandbytes` INT8/INT4 loaders** | Works with standard HuggingFace checkpoints; evaluated on RTX 3050 via CUDA Docker (`NF4` cuts `1.5B` peak VRAM by 61.6%). |
 
 ---
 

@@ -1,0 +1,48 @@
+{
+  "standard": {
+    "total_tokens": 169,
+    "elapsed_sec": 7.74,
+    "tokens_per_sec": 21.84,
+    "peak_vram_mb": 2956.71
+  },
+  "speculative_K2": {
+    "total_tokens": 194,
+    "elapsed_sec": 9.73,
+    "tokens_per_sec": 19.95,
+    "acceptance_rate": 68.3,
+    "tokens_per_target_call": 2.37,
+    "total_target_calls": 82,
+    "peak_vram_mb": 3941.04,
+    "speedup_vs_standard": 0.91
+  },
+  "speculative_K4": {
+    "total_tokens": 193,
+    "elapsed_sec": 15.6,
+    "tokens_per_sec": 12.37,
+    "acceptance_rate": 52.2,
+    "tokens_per_target_call": 3.06,
+    "total_target_calls": 63,
+    "peak_vram_mb": 3942.49,
+    "speedup_vs_standard": 0.57
+  },
+  "speculative_K6": {
+    "total_tokens": 194,
+    "elapsed_sec": 14.58,
+    "tokens_per_sec": 13.3,
+    "acceptance_rate": 43.3,
+    "tokens_per_target_call": 3.53,
+    "total_target_calls": 55,
+    "peak_vram_mb": 3944.49,
+    "speedup_vs_standard": 0.61
+  },
+  "speculative_K8": {
+    "total_tokens": 194,
+    "elapsed_sec": 16.52,
+    "tokens_per_sec": 11.74,
+    "acceptance_rate": 36.3,
+    "tokens_per_target_call": 3.8,
+    "total_target_calls": 51,
+    "peak_vram_mb": 3946.23,
+    "speedup_vs_standard": 0.54
+  }
+}

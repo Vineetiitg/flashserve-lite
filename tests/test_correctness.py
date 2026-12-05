@@ -4,11 +4,11 @@ Both use greedy decoding (temperature=0.0). Proves that PagedKVCache is mathemat
 """
 
 import pytest
-import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
 from flashserve.config import EngineConfig
 from flashserve.engine import InferenceEngine
 from flashserve.sequence import Sequence
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
 
 
 @pytest.fixture(scope="module")
