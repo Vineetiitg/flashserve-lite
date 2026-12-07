@@ -92,7 +92,7 @@ function PerformanceMetrics({ stats, liveTokensPerSec }) {
   return (
     <div className="sidebar-card">
       <div className="card-title">Throughput Telemetry</div>
-      <div className="stat-row"><span className="stat-label">Tokens/sec</span><span className="stat-value" style={{ color: liveTokensPerSec > 0 ? '#4ade80' : undefined }}>{liveTokensPerSec > 0 ? liveTokensPerSec.toFixed(1) : '—'}</span></div>
+      <div className="stat-row"><span className="stat-label">Tokens/sec</span><span className="stat-value" style={{ color: liveTokensPerSec > 0 ? 'var(--accent)' : undefined }}>{liveTokensPerSec > 0 ? liveTokensPerSec.toFixed(1) : '—'}</span></div>
       <div className="stat-row"><span className="stat-label">Active Sequences</span><span className="stat-value">{stats?.running_sequences ?? 0}</span></div>
     </div>
   );
@@ -486,7 +486,7 @@ function SpeculativeLab() {
               <div className="gen-prompt-label">Live Verified Output</div>
               <div className="gen-output-text" style={{ marginTop: 6 }}>
                 <strong>{prompt}</strong>
-                <span style={{ color: '#a78bfa' }}>{fullOutput}</span>
+                <span style={{ color: 'var(--accent)' }}>{fullOutput}</span>
                 {running && <span className="typing-cursor" />}
               </div>
             </div>
@@ -633,18 +633,18 @@ function QuantizationProfiler() {
           </div>
 
           {/* INT8 */}
-          <div className="quant-card" style={{ borderLeft: '3px solid #10b981' }}>
+          <div className="quant-card" style={{ borderLeft: '3px solid var(--accent-muted)' }}>
             <div className="quant-card-header">
               <span className="quant-card-title">INT8 Quantization</span>
               <span className="quant-badge int8">8-bit Integer</span>
             </div>
             <div>
-              <div className="quant-size-val" style={{ color: '#34d399' }}>{bench.int8.size_mb} MB</div>
+              <div className="quant-size-val" style={{ color: 'var(--accent-muted)' }}>{bench.int8.size_mb} MB</div>
               <div className="quant-size-sub">{bench.int8.bytes.toLocaleString()} bytes (50% saved)</div>
             </div>
             <div className="quant-metric-row">
               <span>Memory Reduction</span>
-              <span style={{ color: '#34d399' }}>-50.0% VRAM</span>
+              <span style={{ color: 'var(--accent-muted)' }}>-50.0% VRAM</span>
             </div>
             <div className="quant-metric-row">
               <span>Reconstruction MSE</span>
@@ -661,18 +661,18 @@ function QuantizationProfiler() {
           </div>
 
           {/* INT4 */}
-          <div className="quant-card" style={{ borderLeft: '3px solid #c084fc' }}>
+          <div className="quant-card" style={{ borderLeft: '3px solid var(--accent)' }}>
             <div className="quant-card-header">
               <span className="quant-card-title">INT4 (NF4 / FP4)</span>
               <span className="quant-badge int4">4-bit Packed</span>
             </div>
             <div>
-              <div className="quant-size-val" style={{ color: '#c084fc' }}>{bench.int4.size_mb} MB</div>
+              <div className="quant-size-val" style={{ color: 'var(--accent)' }}>{bench.int4.size_mb} MB</div>
               <div className="quant-size-sub">{bench.int4.bytes.toLocaleString()} bytes (75% saved)</div>
             </div>
             <div className="quant-metric-row">
               <span>Memory Reduction</span>
-              <span style={{ color: '#c084fc' }}>-75.0% VRAM</span>
+              <span style={{ color: 'var(--accent)' }}>-75.0% VRAM</span>
             </div>
             <div className="quant-metric-row">
               <span>Reconstruction MSE</span>
@@ -715,7 +715,7 @@ function QuantizationProfiler() {
                   <td>{row.precision}</td>
                   <td>{row.weights_mb} MB</td>
                   <td>{row.total_ram_mb} MB</td>
-                  <td><span style={{ color: row.memory_saved.includes('Baseline') ? 'var(--text-muted)' : '#4ade80' }}>{row.memory_saved}</span></td>
+                  <td><span style={{ color: row.memory_saved.includes('Baseline') ? 'var(--text-muted)' : 'var(--accent)' }}>{row.memory_saved}</span></td>
                   <td>~{row.tok_per_sec} tok/s</td>
                   <td><span className="fit-chip ok">✓ {row.fit_status}</span></td>
                 </tr>
@@ -732,7 +732,7 @@ function QuantizationProfiler() {
           In FlashServe-Lite, INT8 and INT4 quantization are implemented via PyTorch and HuggingFace <code>bitsandbytes</code> in <code>flashserve/quantization.py</code>.
           On Windows environments with Application Control policies, standard FP16 tensor-core acceleration runs natively on CUDA. For containerized INT4 hardware kernels:
         </p>
-        <div style={{ background: 'rgba(0, 0, 0, 0.3)', padding: 12, borderRadius: 8, fontFamily: 'var(--font-mono)', fontSize: 12, color: '#38bdf8' }}>
+        <div style={{ background: '#050505', border: '1px solid var(--border)', padding: 12, borderRadius: 8, fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--accent)' }}>
           docker run --gpus all -p 8000:8000 flashserve-lite --quantization int4
         </div>
       </div>

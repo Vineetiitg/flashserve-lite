@@ -3,12 +3,23 @@ FlashServe-Lite: High-Throughput Mini LLM Serving Engine
 with Paged KV Cache, Continuous Batching, Quantization, and Speculative Decoding.
 """
 
-# Windows Application Control compatibility for torch dynamo polyfills
+# Windows Application Control compatibility for torch dynamo polyfills & optional sklearn
 try:
     import torch.utils._pytree as _torch_pytree
     _torch_pytree._cxx_pytree_dynamo_traceable = False
 except Exception:
     pass
+
+try:
+    import sklearn  # noqa: F401
+except Exception:
+    try:
+        import transformers.utils as _tf_utils
+        import transformers.utils.import_utils as _tf_import_utils
+        _tf_utils.is_sklearn_available = lambda: False
+        _tf_import_utils.is_sklearn_available = lambda: False
+    except Exception:
+        pass
 
 from flashserve.config import EngineConfig
 from flashserve.sequence import Sequence, SequenceStatus
